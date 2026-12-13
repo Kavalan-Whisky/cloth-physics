@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>布料物理 Cloth Physics — Verlet 積分與約束求解</title>
+<meta name="description" content="Verlet 積分布料模擬：距離約束鬆弛、重力、風力與陣風、撕裂、釘選、球體碰撞。拖曳布料、剪開它、或用球推它。">
+<style>
+:root{--bg:#0b0e17;--panel:#141a2b;--panel2:#1b2338;--text:#e8ecf6;--muted:#9aa7c2;--accent:#f472b6;--accent2:#38bdf8;--border:#26314d;--radius:14px}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;line-height:1.55}
+.wrap{max-width:1060px;margin:0 auto;padding:16px 14px 28px}
+header h1{font-size:clamp(1.45rem,4.5vw,2.1rem);margin:.2em 0 .1em}
+header h1 .grad{background:linear-gradient(90deg,#f472b6,#a78bfa,#38bdf8);-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{color:var(--muted);margin:.1em 0 14px;font-size:.95rem}
+.layout{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:860px){.layout{grid-template-columns:minmax(0,1fr) 290px}}
+.stage{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:10px}
+canvas#view{display:block;width:100%;aspect-ratio:10/7;max-height:72vh;margin:0 auto;background:linear-gradient(180deg,#0d1322,#070a12);border-radius:10px;touch-action:none;cursor:grab}
+.hint{color:var(--muted);font-size:.85rem;text-align:center;margin:8px 2px 2px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px}
+.panel h2{font-size:1rem;margin:.1em 0 .7em;color:var(--accent)}
+.ctrl{margin:0 0 13px}
+.ctrl label{display:flex;justify-content:space-between;font-size:.88rem;color:var(--muted);margin-bottom:4px}
+.ctrl label b{color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px;margin:0}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:9px 14px;font-size:.88rem;cursor:pointer;min-height:40px}
+button:hover{border-color:var(--accent)}
+button[aria-pressed=true]{background:var(--accent);color:#1f0a16;border-color:var(--accent);font-weight:700}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.stat{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+.stat .k{font-size:.72rem;color:var(--muted)}
+.stat .v{font-size:1.02rem;font-weight:700;font-variant-numeric:tabular-nums}
+.about{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin-top:14px;font-size:.92rem;color:#cdd6ea}
+.about h2{font-size:1rem;color:var(--accent);margin:.1em 0 .5em}
+.about code{background:var(--panel2);padding:1px 6px;border-radius:6px;font-size:.85em}
+footer{color:var(--muted);font-size:.8rem;text-align:center;margin-top:20px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>🧵 <span class="grad">布料物理</span> Cloth Physics</h1>
+<p class="sub">Verlet 積分 ＋ 距離約束鬆弛的即時布料 — 拖曳它、剪開它、用球推它，或開大風看它飄揚撕裂。</p>
+</header>
+
+<div class="layout">
+<section class="stage">
+<canvas id="view" width="800" height="560" aria-label="布料模擬畫布"></canvas>
+<p class="hint" id="hint">👆 拖曳布料任意位置拉扯；拖曳圓球可推動布料</p>
+</section>
+
+<aside class="panel" aria-label="控制面板">
+<h2>🛠️ 工具</h2>
+<div class="btnrow" role="group" aria-label="工具選擇">
+<button id="t-drag" aria-pressed="true">✋ 拖曳</button>
+<button id="t-cut" aria-pressed="false">✂️ 剪刀</button>
+<button id="t-pin" aria-pressed="false">📌 釘選</button>
+</div>
+<h2 style="margin-top:16px">🎛️ 參數</h2>
+<div class="ctrl"><label>風力 Wind <b id="v-wind"></b></label>
+<input type="range" id="s-wind" min="-100" max="100" value="18"></div>
+<div class="ctrl"><label>重力 Gravity <b id="v-grav"></b></label>
+<input type="range" id="s-grav" min="0" max="200" value="100"></div>
+<div class="ctrl"><label>約束迭代 Iterations <b id="v-iter"></b></label>
+<input type="range" id="s-iter" min="1" max="8" value="3"></div>
+<div class="btnrow">
+<button id="b-gust">💨 陣風</button>
+<button id="b-ball" aria-pressed="true">⚽ 球體</button>
+<button id="b-pins">📌 只釘兩角</button>
+<button id="b-reset">↺ 重置</button>
+</div>
+<div class="stats">
+<div class="stat"><div class="k">粒子 Particles</div><div class="v" id="st-p">—</div></div>
+<div class="stat"><div class="k">約束 Constraints</div><div class="v" id="st-c">—</div></div>
+<div class="stat"><div class="k">平均拉伸誤差</div><div class="v" id="st-err">—</div></div>
+<div class="stat"><div class="k">已撕裂 Torn</div><div class="v" id="st-torn">0</div></div>
+</div>
+</aside>
+</div>
+
+<section class="about">
+<h2>🧮 演算法說明</h2>
+<p>布料由 <code>28×20</code> 個質點與相鄰質點間的<b>結構約束</b>（structural constraints）組成，採 <b>Verlet 積分</b>：
+<code>x' = x + (x − x_prev)·(1−阻尼) + a·Δt²</code>，速度隱含在位置差中，數值穩定且容易處理碰撞。</p>
+<p>每一步先施加重力與風力（風力含時間變化的陣風擾動，依質點位置產生波紋），再反覆進行<b>約束鬆弛</b>：
+逐條把約束兩端拉回靜止長度（被釘選的質點不動），迭代次數越多布料越硬挺。當約束被拉伸超過
+<code>2.2×</code> 靜止長度即<b>撕裂</b>斷開；剪刀工具則直接切斷劃過的約束。圓球以位置投影方式把侵入的質點推出球面，形成碰撞。</p>
+</section>
+
+<footer>
+<p>免責聲明：本網站為非營利教育／資訊用途的互動模擬，採簡化質點—約束模型，結果僅供學習與娛樂參考，不代表真實布料力學的精確預測，亦不構成任何專業工程建議。</p>
+<p>Cloth Physics · Verlet Integration · 純前端運算，不上傳任何資料</p>
+</footer>
+</div>
+
+<script>
+"use strict";
+(function(){
+/* ---------- Cloth: Verlet particles + distance constraints ---------- */
+var COLS = 28, ROWS = 20;
+var WORLD_W = 800, WORLD_H = 560;
+var ORIGIN_X = 140, ORIGIN_Y = 60;
+var SPACING_X = (WORLD_W - ORIGIN_X * 2) / (COLS - 1);
+var SPACING_Y = 19;
+
+var params = {
+  gravity: 900,        /* px/s^2 */
+  wind: 140,           /* px/s^2 base wind acceleration */
+  damping: 0.985,      /* velocity retention per step */
+  iterations: 3,       /* constraint relaxation iterations */
+  tearFactor: 2.2      /* break constraint beyond this stretch */
+};
+var particles = [], constraints = [];
+var tornCount = 0, time = 0, gust = 0;
+var tool = "drag";
+var ball = { x: 400, y: 430, r: 62, enabled: true, dragging: false };
+
+function idx(c, r){ return r * COLS + c; }
+
+function buildCloth(pinMode){
+  particles = []; constraints = []; tornCount = 0; conMap = null;
+  var c, r;
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++){
+    var x = ORIGIN_X + c * SPACING_X, y = ORIGIN_Y + r * SPACING_Y;
+    particles.push({ x: x, y: y, px: x, py: y, pinned: false, c: c, r: r });
+  }
+  function link(a, b){
+    var pa = particles[a], pb = particles[b];
+    var dx = pb.x - pa.x, dy = pb.y - pa.y;
+    constraints.push({ a: a, b: b, rest: Math.sqrt(dx * dx + dy * dy), alive: true });
+  }
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++){
+    if (c < COLS - 1) link(idx(c, r), idx(c + 1, r));
+    if (r < ROWS - 1) link(idx(c, r), idx(c, r + 1));
+  }
+  applyPins(pinMode || "top");
+}
+function applyPins(mode){
+  particles.forEach(function(pt){ pt.pinned = false; });
+  if (mode === "top"){
+    for (var c = 0; c < COLS; c += 3) particles[idx(c, 0)].pinned = true;
+    particles[idx(COLS - 1, 0)].pinned = true;
+  } else if (mode === "corners"){
+    particles[idx(0, 0)].pinned = true;
+    particles[idx(COLS - 1, 0)].pinned = true;
+  }
+  /* "none" leaves everything unpinned */
+}
+function reset(){ buildCloth("top"); ball.x = 400; ball.y = 430; time = 0; gust = 0; }
+
+/* One Verlet step */
+function step(dt){
+  dt = (typeof dt === "number" && dt > 0) ? Math.min(dt, 1 / 30) : 1 / 60;
+  time += dt;
+  gust *= Math.pow(0.35, dt); /* gust decays */
+  var windNow = params.wind + gust;
+  var i, pt;
+  for (i = 0; i < particles.length; i++){
+    pt = particles[i];
+    if (pt.pinned){ pt.px = pt.x; pt.py = pt.y; continue; }
+    /* wind ripples with position + time, stronger lower on the cloth */
+    var ripple = Math.sin(time * 3.1 + pt.y * 0.02 + pt.x * 0.008) * 0.45
+               + Math.sin(time * 7.3 + pt.x * 0.03) * 0.18;
+    var ax = windNow * (0.55 + ripple) * (0.35 + 0.65 * pt.r / (ROWS - 1));
+    var ay = params.gravity + windNow * ripple * 0.22;
+    var vx = (pt.x - pt.px) * params.damping;
+    var vy = (pt.y - pt.py) * params.damping;
+    pt.px = pt.x; pt.py = pt.y;
+    pt.x += vx + ax * dt * dt;
+    pt.y += vy + ay * dt * dt;
+  }
+  for (var k = 0; k < params.iterations; k++){
+    satisfyConstraints();
+    collideBall();
+    collideBounds();
+  }
+  tearCheck();
+}
+
+/* Distance-constraint relaxation (one pass) */
+function satisfyConstraints(){
+  for (var i = 0; i < constraints.length; i++){
+    var con = constraints[i];
+    if (!con.alive) continue;
+    var pa = particles[con.a], pb = particles[con.b];
+    var dx = pb.x - pa.x, dy = pb.y - pa.y;
+    var dist = Math.sqrt(dx * dx + dy * dy) || 1e-9;
+    var diff = (dist - con.rest) / dist;
+    if (!pa.pinned && !pb.pinned){
+      pa.x += dx * 0.5 * diff; pa.y += dy * 0.5 * diff;
+      pb.x -= dx * 0.5 * diff; pb.y -= dy * 0.5 * diff;
+    } else if (pa.pinned && !pb.pinned){
+      pb.x -= dx * diff; pb.y -= dy * diff;
+    } else if (!pa.pinned && pb.pinned){
+      pa.x += dx * diff; pa.y += dy * diff;
+    }
+  }
+}
+
+/* Break over-stretched constraints */
+function tearCheck(){
+  var torn = 0;
+  for (var i = 0; i < constraints.length; i++){
+    var con = constraints[i];
+    if (!con.alive) continue;
+    var pa = particles[con.a], pb = particles[con.b];
+    var dx = pb.x - pa.x, dy = pb.y - pa.y;
+    if (Math.sqrt(dx * dx + dy * dy) > con.rest * params.tearFactor){
+      con.alive = false; torn++; tornCount++;
+    }
+  }
+  return torn;
+}
+
+/* Cut every constraint whose midpoint is within radius of (x,y) — or
+   whose segment passes near the segment (x0,y0)-(x1,y1) when given. */
+function cutAt(x, y, radius, x0, y0){
+  radius = radius || 14;
+  var cut = 0;
+  for (var i = 0; i < constraints.length; i++){
+    var con = constraints[i];
+    if (!con.alive) continue;
+    var pa = particles[con.a], pb = particles[con.b];
+    var mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
+    var hit = false;
+    if (typeof x0 === "number"){
+      hit = segmentsNear(x0, y0, x, y, pa.x, pa.y, pb.x, pb.y, radius);
+    } else {
+      var dx = mx - x, dy = my - y;
+      hit = dx * dx + dy * dy <= radius * radius;
+    }
+    if (hit){ con.alive = false; cut++; tornCount++; }
+  }
+  return cut;
+}
+function pointSegDist(px, py, ax, ay, bx, by){
+  var dx = bx - ax, dy = by - ay;
+  var len2 = dx * dx + dy * dy || 1e-9;
+  var t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  var qx = ax + t * dx, qy = ay + t * dy;
+  return Math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+}
+function segmentsNear(ax, ay, bx, by, cx, cy, dx, dy, tol){
+  return pointSegDist(ax, ay, cx, cy, dx, dy) <= tol ||
+         pointSegDist(bx, by, cx, cy, dx, dy) <= tol ||
+         pointSegDist(cx, cy, ax, ay, bx, by) <= tol ||
+         pointSegDist(dx, dy, ax, ay, bx, by) <= tol;
+}
+
+/* Push particles out of the ball */
+function collideBall(){
+  if (!ball.enabled) return 0;
+  var pushed = 0;
+  for (var i = 0; i < particles.length; i++){
+    var pt = particles[i];
+    if (pt.pinned) continue;
+    var dx = pt.x - ball.x, dy = pt.y - ball.y;
+    var d2 = dx * dx + dy * dy;
+    if (d2 < ball.r * ball.r){
+      if (d2 < 1e-6){ /* exactly at center: push straight up */
+        pt.x = ball.x; pt.y = ball.y - ball.r;
+      } else {
+        var d = Math.sqrt(d2);
+        pt.x = ball.x + dx / d * ball.r;
+        pt.y = ball.y + dy / d * ball.r;
+      }
+      pushed++;
+    }
+  }
+  return pushed;
+}
+function collideBounds(){
+  for (var i = 0; i < particles.length; i++){
+    var pt = particles[i];
+    if (pt.pinned) continue;
+    if (pt.x < 4) pt.x = 4;
+    if (pt.x > WORLD_W - 4) pt.x = WORLD_W - 4;
+    if (pt.y < 4) pt.y = 4;
+    if (pt.y > WORLD_H - 4){ pt.y = WORLD_H - 4; pt.px += (pt.x - pt.px) * 0.4; }
+  }
+}
+
+function aliveConstraints(){
+  var n = 0;
+  for (var i = 0; i < constraints.length; i++) if (constraints[i].alive) n++;
+  return n;
+}
+function avgConstraintError(){
+  var sum = 0, n = 0;
+  for (var i = 0; i < constraints.length; i++){
+    var con = constraints[i];
+    if (!con.alive) continue;
+    var pa = particles[con.a], pb = particles[con.b];
+    var dx = pb.x - pa.x, dy = pb.y - pa.y;
+    sum += Math.abs(Math.sqrt(dx * dx + dy * dy) - con.rest) / con.rest;
+    n++;
+  }
+  return n ? sum / n : 0;
+}
+function nearestParticle(x, y, maxDist){
+  var best = -1, bestD = (maxDist || 60) * (maxDist || 60);
+  for (var i = 0; i < particles.length; i++){
+    var dx = particles[i].x - x, dy = particles[i].y - y;
+    var d = dx * dx + dy * dy;
+    if (d < bestD){ bestD = d; best = i; }
+  }
+  return best;
+}
+function togglePin(i){
+  if (i < 0 || i >= particles.length) return false;
+  particles[i].pinned = !particles[i].pinned;
+  particles[i].px = particles[i].x; particles[i].py = particles[i].y;
+  return particles[i].pinned;
+}
+
+/* ---------- Rendering ---------- */
+var canvas = document.getElementById("view");
+var ctx = null;
+try { ctx = canvas && canvas.getContext ? canvas.getContext("2d") : null; } catch (e) { ctx = null; }
+
+function render(){
+  if (!ctx) return;
+  var W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  /* cloth mesh: filled quads with per-quad shading */
+  var c, r;
+  for (r = 0; r < ROWS - 1; r++) for (c = 0; c < COLS - 1; c++){
+    var a = particles[idx(c, r)], b = particles[idx(c + 1, r)];
+    var d = particles[idx(c, r + 1)], e = particles[idx(c + 1, r + 1)];
+    var conH = constraintAlive(idx(c, r), idx(c + 1, r));
+    var conV = constraintAlive(idx(c, r), idx(c, r + 1));
+    if (!conH && !conV) continue;
+    var shade = 0.5 + 0.5 * Math.sin((c / COLS) * Math.PI * 2 + (a.x - b.x) * 0.02);
+    var hue = 322 - (r / ROWS) * 90;
+    ctx.fillStyle = "hsla(" + hue + ",75%," + (34 + shade * 22) + "%,0.92)";
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(e.x, e.y); ctx.lineTo(d.x, d.y);
+    ctx.closePath(); ctx.fill();
+  }
+  /* wireframe threads */
+  ctx.strokeStyle = "rgba(255,255,255,0.14)"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (var i = 0; i < constraints.length; i++){
+    var con = constraints[i];
+    if (!con.alive) continue;
+    var pa = particles[con.a], pb = particles[con.b];
+    ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+  }
+  ctx.stroke();
+  /* pins */
+  for (i = 0; i < particles.length; i++){
+    if (!particles[i].pinned) continue;
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(particles[i].x, particles[i].y, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#92400e"; ctx.stroke();
+  }
+  /* ball */
+  if (ball.enabled){
+    var grad = ctx.createRadialGradient(ball.x - ball.r * 0.35, ball.y - ball.r * 0.35, ball.r * 0.15,
+                                        ball.x, ball.y, ball.r);
+    grad.addColorStop(0, "#bae6fd"); grad.addColorStop(0.55, "#38bdf8"); grad.addColorStop(1, "#0369a1");
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.5)"; ctx.lineWidth = 2; ctx.stroke();
+  }
+}
+var conMap = null;
+function constraintAlive(a, b){
+  if (!conMap){
+    conMap = {};
+    constraints.forEach(function(con){ conMap[con.a + "_" + con.b] = con; });
+  }
+  var con = conMap[a + "_" + b];
+  return !con || con.alive;
+}
+
+/* ---------- Pointer interaction ---------- */
+var drag = { active: false, particle: -1, x: 0, y: 0, lastX: 0, lastY: 0 };
+function toWorld(e){
+  var r = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) / Math.max(1, r.width) * WORLD_W,
+    y: (e.clientY - r.top) / Math.max(1, r.height) * WORLD_H
+  };
+}
+if (canvas && canvas.addEventListener){
+  canvas.addEventListener("pointerdown", function(e){
+    var p = toWorld(e);
+    drag.active = true; drag.x = drag.lastX = p.x; drag.y = drag.lastY = p.y;
+    if (ball.enabled && tool === "drag"){
+      var dx = p.x - ball.x, dy = p.y - ball.y;
+      if (dx * dx + dy * dy <= ball.r * ball.r) ball.dragging = true;
+    }
+    if (!ball.dragging){
+      if (tool === "cut") cutAt(p.x, p.y, 16);
+      else if (tool === "pin"){ var i = nearestParticle(p.x, p.y, 46); if (i >= 0) togglePin(i); }
+      else drag.particle = nearestParticle(p.x, p.y, 70);
+    }
+    if (canvas.setPointerCapture) try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  canvas.addEventListener("pointermove", function(e){
+    if (!drag.active) return;
+    var p = toWorld(e);
+    if (ball.dragging){
+      ball.x = Math.max(ball.r, Math.min(WORLD_W - ball.r, p.x));
+      ball.y = Math.max(ball.r, Math.min(WORLD_H - ball.r, p.y));
+    } else if (tool === "cut"){
+      cutAt(p.x, p.y, 13, drag.lastX, drag.lastY);
+    } else if (tool === "drag" && drag.particle >= 0){
+      var pt = particles[drag.particle];
+      pt.x = p.x; pt.y = p.y;
+      pt.px = p.x - (p.x - drag.lastX) * 0.6;
+      pt.py = p.y - (p.y - drag.lastY) * 0.6;
+    }
+    drag.lastX = p.x; drag.lastY = p.y;
+    e.preventDefault();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(function(t){
+    canvas.addEventListener(t, function(){
+      drag.active = false; drag.particle = -1; ball.dragging = false;
+    });
+  });
+}
+
+/* ---------- UI wiring ---------- */
+function $(id){ return document.getElementById(id); }
+var hints = {
+  drag: "👆 拖曳布料任意位置拉扯；拖曳圓球可推動布料",
+  cut: "✂️ 按住拖曳劃過布料即可剪開",
+  pin: "📌 點按布料任意質點，釘選／取消釘選"
+};
+function setTool(t){
+  tool = t;
+  ["drag", "cut", "pin"].forEach(function(k){
+    var b = $("t-" + k);
+    if (b) b.setAttribute("aria-pressed", String(k === t));
+  });
+  if ($("hint")) $("hint").textContent = hints[t];
+}
+["drag", "cut", "pin"].forEach(function(k){
+  var b = $("t-" + k);
+  if (b) b.addEventListener("click", function(){ setTool(k); });
+});
+function syncLabels(){
+  $("v-wind").textContent = Math.round(params.wind);
+  $("v-grav").textContent = Math.round(params.gravity);
+  $("v-iter").textContent = params.iterations;
+  $("st-p").textContent = particles.length;
+  $("st-c").textContent = aliveConstraints() + " / " + constraints.length;
+  $("st-torn").textContent = tornCount;
+}
+function bindSlider(id, fn){
+  var el = $(id);
+  if (el) el.addEventListener("input", function(){ fn(parseFloat(el.value)); syncLabels(); });
+}
+bindSlider("s-wind", function(val){ params.wind = val * 8; });
+bindSlider("s-grav", function(val){ params.gravity = val * 9; });
+bindSlider("s-iter", function(val){ params.iterations = Math.round(val); });
+var bGust = $("b-gust");
+if (bGust) bGust.addEventListener("click", function(){ gust += 900; });
+var bBall = $("b-ball");
+if (bBall) bBall.addEventListener("click", function(){
+  ball.enabled = !ball.enabled;
+  bBall.setAttribute("aria-pressed", String(ball.enabled));
+});
+var pinMode = "top";
+var bPins = $("b-pins");
+if (bPins) bPins.addEventListener("click", function(){
+  pinMode = pinMode === "top" ? "corners" : "top";
+  applyPins(pinMode);
+  bPins.textContent = pinMode === "top" ? "📌 只釘兩角" : "📌 釘選上緣";
+});
+var bReset = $("b-reset");
+if (bReset) bReset.addEventListener("click", function(){
+  reset(); pinMode = "top"; conMap = null;
+  if (bPins) bPins.textContent = "📌 只釘兩角";
+  syncLabels();
+});
+
+params.wind = 18 * 8;
+params.gravity = 100 * 9;
+buildCloth("top");
+syncLabels();
+
+/* ---------- Main loop (pauses when tab hidden) ---------- */
+var last = 0, frame = 0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  if (document.hidden){ last = ts; return; }
+  var dt = last ? Math.min((ts - last) / 1000, 1 / 30) : 1 / 60;
+  last = ts;
+  /* two substeps for stability at low frame rates */
+  step(dt / 2); step(dt / 2);
+  render();
+  if (++frame % 12 === 0){
+    $("st-c").textContent = aliveConstraints() + " / " + constraints.length;
+    $("st-err").textContent = (avgConstraintError() * 100).toFixed(2) + "%";
+    $("st-torn").textContent = tornCount;
+  }
+}
+if (typeof requestAnimationFrame === "function" && ctx){
+  requestAnimationFrame(loop);
+} else {
+  render();
+}
+
+/* ---------- Test hook ---------- */
+window.__app = {
+  COLS: COLS, ROWS: ROWS, WORLD_W: WORLD_W, WORLD_H: WORLD_H,
+  params: params, ball: ball,
+  get particles(){ return particles; },
+  get constraints(){ return constraints; },
+  get tornCount(){ return tornCount; },
+  get tool(){ return tool; },
+  step: step, reset: reset, buildCloth: buildCloth, applyPins: applyPins,
+  satisfyConstraints: satisfyConstraints, tearCheck: tearCheck,
+  cutAt: cutAt, collideBall: collideBall, collideBounds: collideBounds,
+  aliveConstraints: aliveConstraints, avgConstraintError: avgConstraintError,
+  nearestParticle: nearestParticle, togglePin: togglePin, setTool: setTool,
+  idx: idx,
+  addGust: function(v){ gust += v; },
+  setParams: function(o){ for (var k in o) params[k] = o[k]; syncLabels(); }
+};
+})();
+</script>
+</body>
+</html>
